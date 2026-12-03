@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.9.0'
+VERSION = '1.9.1'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -382,8 +382,8 @@ PER_JOB_KEYS = ('variant', 'audio', 'fps', 'resolution', 'custom_res', 'premulti
 # through pphap -noise (1.3.0+); Hap / Hap Alpha / Hap Q through ffmpeg's noise filter, set to the
 # same amount (uniform, new every frame, R G B only - never alpha).
 NOISE_MAX = 20.0
-NOISE_OPTS = ['0% (off)', '1%', '2%', '3%', '4%', '5%']   # 1.5.26: the app's dropdown, default 1%
-NOISE_DEFAULT = '1%'
+NOISE_OPTS = ['0% (off)', '1%', '2%', '3%', '4%', '5%']   # 1.5.26: the app's dropdown; off by default since 1.9.1
+NOISE_DEFAULT = '0% (off)'
 
 def noise_label(pct: float) -> str:
     n = int(round(max(0.0, min(5.0, pct))))
@@ -1791,7 +1791,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                           text_color=TEXT, font=('', 11)
                           ).grid(row=2, column=1, sticky='ew', padx=(0, 8), pady=6)
 
-        # 1.5.26: anti-banding noise (same grain as After Effects' Noise effect), 0-5 %, default 1 %
+        # 1.5.26: anti-banding noise (same grain as After Effects' Noise effect), 0-5 %, off by default (1.9.1)
         ctk.CTkLabel(f, text='Anti-banding noise', font=('', 11), text_color=TEXT2,
                      anchor='w').grid(row=3, column=0, padx=(8, 4), pady=6, sticky='w')
         self._noise_var = tk.StringVar(value=NOISE_DEFAULT)
