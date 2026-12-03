@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.9.3'
+VERSION = '1.9.4'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -614,6 +614,7 @@ def probe_info(path: str) -> dict:
         streams = raw.get('streams', [])
         fmt     = raw.get('format', {})
         vs = next((s for s in streams if s.get('codec_type') == 'video'), streams[0] if streams else {})
+        aus = next((s for s in streams if s.get('codec_type') == 'audio'), {})
         rf = vs.get('r_frame_rate', '0/1')
         try:
             num, den = rf.split('/')
@@ -636,6 +637,7 @@ def probe_info(path: str) -> dict:
             'duration': float(fmt.get('duration') or 0),
             'size':     int(fmt.get('size') or 0),
             'bitrate':  int(fmt.get('bit_rate') or 0),
+            'audio':    aus.get('codec_name', ''),   # 1.9.4: '' = no audio track
         }
     except Exception:
         return {}
@@ -730,6 +732,30 @@ def build_vf_chain(resolution: str, fps: str, premultiply: bool,
         args += ['-vf', ','.join(filters)]
     args.extend(extra_other)
     return args
+
+# 1.9.4: Hap, Hap Alpha and Hap Q are encoded by pphap (the PixelPress HAP plugin's encoder), as
+# Hap R already was: the same textures as the Adobe plugin, every chunk Snappy (pphap 1.3.4+, which
+# players that read only Snappy need), BT.709 for untagged HD sources, slightly higher quality than
+# ffmpeg's Hap encoder. ffmpeg's encoder is still used when pphap can't do the job exactly as asked.
+PPHAP_ALL_FLAVOURS = (1, 3, 4)
+
+def _extra_is_only_vf(extra: str) -> bool:
+    """True when the extra ffmpeg flags are empty or just one -vf/-filter:v FILTER (pphap takes those)."""
+    try:
+        parts = shlex.split(extra or '')
+    except ValueError:
+        return False
+    return not parts or (len(parts) == 2 and parts[0] in ('-vf', '-filter:v'))
+
+def pphap_job_ok(job, pphap: str) -> bool:
+    if pphap_version(pphap) < PPHAP_ALL_FLAVOURS:
+        return False
+    if not _extra_is_only_vf(job.extra_flags):
+        return False                        # other ffmpeg options: only ffmpeg can apply them
+    src_audio = ((job.input_info or {}).get('audio') or '').lower()
+    if job.audio_codec == 'copy' and src_audio not in ('', 'pcm_s16le', 'pcm_s16be'):
+        return False                        # passthrough: pphap writes 16-bit PCM only, so other audio stays with ffmpeg
+    return True
 
 def _job_filters(job) -> str:
     """The job's video options as one ffmpeg filter string (for pphap / Hap R): same filters as
@@ -2820,11 +2846,12 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if not out_parent.is_dir():
             job.error_detail = f'Output folder does not exist:\n{out_parent}'
             return False, 'Output folder missing'
-        if job.noise > 0 and job.variant_flag != 'hapr':
+        if job.variant_flag != 'hapr':
             # 1.5.26: anti-banding noise always comes from pphap (the same grain as After Effects'
-            # Noise effect, for every Hap flavour); ffmpeg's noise filter looks different
+            # Noise effect, for every Hap flavour); ffmpeg's noise filter looks different.
+            # 1.9.4: Hap / Hap Alpha / Hap Q go through pphap too (pphap_job_ok), like Hap R.
             pphap = find_pphap()
-            if pphap and pphap_version(pphap) >= NOISE_PPHAP:
+            if pphap and ((job.noise > 0 and pphap_version(pphap) >= NOISE_PPHAP) or pphap_job_ok(job, pphap)):
                 return self._run_pphap_job(job, pphap, codec=job.variant_flag)
         if job.variant_flag == 'hapr':
             return self._run_hapr_job(job)
@@ -3897,16 +3924,32 @@ class _FFRunner:
             if o['input'] != '-' and not os.path.exists(o['input'] or ''):
                 raise _FFError(f"input not found: {o['input']}")
             return self.exec_pphap(find_pphap())       # does not return
+        out_exists = bool(o['output']) and o['output'] != '-' and os.path.exists(o['output'])
+        def check_overwrite():             # 1.9.4: the same rule as the ffmpeg path, before pphap runs
+            if out_exists and o['no_overwrite']:
+                raise _FFError(f"output exists: {o['output']}")
+            if out_exists and not o['overwrite']:
+                raise _FFError(f"output exists: {o['output']} (use -y to overwrite)")
         if hapr_in and codec in FF_HAP_CODECS and not o['extra'] and (o['audio'] or 'pcm').startswith('pcm'):
+            check_overwrite()
             return self.exec_pphap(find_pphap())       # Hap R -> Hap: pphap decodes and encodes
         if (o['noise'] > 0 and codec in FF_HAP_CODECS and not is_seq and not o['extra']
                 and (o['audio'] or 'pcm').startswith('pcm') and pphap_version() >= NOISE_PPHAP):
+            check_overwrite()
             return self.exec_pphap(find_pphap())       # 1.5.26: noise from pphap (matches After Effects)
+        if (codec in ('hap', 'hap_alpha', 'hap_q') and not is_seq and not o['extra'] and not o['in_opts']
+                and not o['out_rate'] and o['input'] and o['input'] != '-'
+                and o['audio'] in (None, 'pcm_s16le', 'pcm_s16be') and pphap_version() >= PPHAP_ALL_FLAVOURS):
+            if not os.path.exists(o['input']):
+                raise _FFError(f"input not found: {o['input']}")
+            check_overwrite()
+            return self.exec_pphap(find_pphap())       # 1.9.4: every Hap flavour from pphap, as in the app
         if codec in FF_PPHAP_ONLY or codec == 'hap_r':
             pphap = find_pphap()
             if pphap and not is_seq:
                 if o['input'] and o['input'] != '-' and not os.path.exists(o['input']):
                     raise _FFError(f"input not found: {o['input']}")
+                check_overwrite()                      # 1.9.4: Hap R replaced files without -y
                 return self.exec_pphap(pphap)          # does not return
             if codec != 'hap_r':
                 raise _FFError(f"codec '{codec}' needs pphap (the PixelPress HAP plugin's encoder), "
