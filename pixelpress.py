@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.5.24'
+VERSION = '1.9.4'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -274,11 +274,74 @@ def seq_label(path: str) -> str:
     w = int(m.group(2))
     return f"{m.group(1)}[{s['start']:0{w}d}-{s['start'] + s['count'] - 1:0{w}d}]{m.group(3)}"
 
-ACCENT       = '#7B6CFF'
-ACCENT_HOVER = '#6A5CEE'
 GREEN        = '#3DFFA0'
 AMBER        = '#FFBE3D'
 RED          = '#FF5A5A'
+
+COLOR_SCHEMES = {
+    'Dark': {
+        'appearance': 'dark',
+        'bg':           '#0A0A0F',
+        'surface':      '#12121A',
+        'surface2':     '#1A1A24',
+        'border':       '#2A2A38',
+        'text':         '#E8E8F0',
+        'text2':        '#8888AA',
+        'accent':       '#7B6CFF',
+        'accent_hover': '#6A5CEE',
+    },
+    'Midnight': {
+        'appearance': 'dark',
+        'bg':           '#060810',
+        'surface':      '#0C1020',
+        'surface2':     '#121828',
+        'border':       '#1C2640',
+        'text':         '#D0DCF0',
+        'text2':        '#5878A0',
+        'accent':       '#4080F0',
+        'accent_hover': '#3070E0',
+    },
+    'Warm': {
+        'appearance': 'dark',
+        'bg':           '#100C08',
+        'surface':      '#1A1410',
+        'surface2':     '#241C16',
+        'border':       '#382820',
+        'text':         '#F0E8D8',
+        'text2':        '#A08060',
+        'accent':       '#E06030',
+        'accent_hover': '#C85020',
+    },
+    'Light': {
+        'appearance': 'light',
+        'bg':           '#EBEBF2',
+        'surface':      '#FFFFFF',
+        'surface2':     '#E0E0EC',
+        'border':       '#C0C0D8',
+        'text':         '#181828',
+        'text2':        '#585878',
+        'accent':       '#7B6CFF',
+        'accent_hover': '#6A5CEE',
+    },
+}
+
+def _load_color_scheme(name: str):
+    """Update module-level color globals and ctk appearance from a named scheme."""
+    global BG, SURFACE, SURFACE2, BORDER, TEXT, TEXT2, ACCENT, ACCENT_HOVER
+    s = COLOR_SCHEMES.get(name, COLOR_SCHEMES['Dark'])
+    BG           = s['bg']
+    SURFACE      = s['surface']
+    SURFACE2     = s['surface2']
+    BORDER       = s['border']
+    TEXT         = s['text']
+    TEXT2        = s['text2']
+    ACCENT       = s['accent']
+    ACCENT_HOVER = s['accent_hover']
+    if _GUI_AVAILABLE:
+        ctk.set_appearance_mode(s['appearance'])
+
+ACCENT       = '#7B6CFF'
+ACCENT_HOVER = '#6A5CEE'
 BG           = '#0A0A0F'
 SURFACE      = '#12121A'
 SURFACE2     = '#1A1A24'
@@ -313,7 +376,41 @@ THREAD_OPTS = ['1 (sequential)', '2', '3', '4', '6', '8']
 CHUNK_OPTS = ['Auto (8)', '1', '2', '4', '8', '12', '16', '24', '32', '48', '64']
 # 1.5.24: settings that belong to each video in the queue (the rest are app-wide)
 PER_JOB_KEYS = ('variant', 'audio', 'fps', 'resolution', 'custom_res', 'premultiply', 'tc_burnin',
-                'lut', 'prefix', 'suffix', 'extra', 'out_dir', 'chunks')
+                'lut', 'prefix', 'suffix', 'extra', 'out_dir', 'chunks', 'noise')
+
+# 1.5.25: anti-banding noise (percent of full range, like After Effects' Noise effect). Hap R goes
+# through pphap -noise (1.3.0+); Hap / Hap Alpha / Hap Q through ffmpeg's noise filter, set to the
+# same amount (uniform, new every frame, R G B only - never alpha).
+NOISE_MAX = 20.0
+NOISE_OPTS = ['0% (off)', '1%', '2%', '3%', '4%', '5%']   # 1.5.26: the app's dropdown; off by default since 1.9.1
+NOISE_DEFAULT = '0% (off)'
+
+def noise_label(pct: float) -> str:
+    n = int(round(max(0.0, min(5.0, pct))))
+    return NOISE_OPTS[n]
+
+def noise_from_text(text) -> float:
+    """'1.5', '1,5', '2%' -> percent; blank / 0 / not a number -> 0 (off); capped at NOISE_MAX."""
+    try:
+        t = str(text or '').strip()
+        t = t.split('%')[0] if '%' in t else t          # '2%', '0% (off)'
+        v = float(t.strip().replace(',', '.'))
+    except ValueError:
+        return 0.0
+    if not (v > 0):
+        return 0.0
+    return min(v, NOISE_MAX)
+
+NOISE_PPHAP = (1, 3, 1)    # pphap with After Effects-matched noise (1.5.26)
+
+def ffmpeg_noise_filter(pct: float) -> str:
+    """Fallback only (no pphap 1.3.1): ffmpeg's noise filter with the same peak-to-peak span as After
+    Effects' Noise effect (pct% of full range). Normally noise goes through pphap, which matches AE.
+    Planar RGB so alpha is untouched."""
+    st = max(1, min(100, int(round(pct * 2.55)))) if pct > 0 else 0
+    if not st:
+        return ''
+    return 'format=gbrap,noise=' + ':'.join(f'c{c}s={st}:c{c}f=t+u' for c in range(3))
 
 def chunks_from_label(label: str) -> int:
     try:
@@ -517,6 +614,7 @@ def probe_info(path: str) -> dict:
         streams = raw.get('streams', [])
         fmt     = raw.get('format', {})
         vs = next((s for s in streams if s.get('codec_type') == 'video'), streams[0] if streams else {})
+        aus = next((s for s in streams if s.get('codec_type') == 'audio'), {})
         rf = vs.get('r_frame_rate', '0/1')
         try:
             num, den = rf.split('/')
@@ -539,6 +637,7 @@ def probe_info(path: str) -> dict:
             'duration': float(fmt.get('duration') or 0),
             'size':     int(fmt.get('size') or 0),
             'bitrate':  int(fmt.get('bit_rate') or 0),
+            'audio':    aus.get('codec_name', ''),   # 1.9.4: '' = no audio track
         }
     except Exception:
         return {}
@@ -634,6 +733,30 @@ def build_vf_chain(resolution: str, fps: str, premultiply: bool,
     args.extend(extra_other)
     return args
 
+# 1.9.4: Hap, Hap Alpha and Hap Q are encoded by pphap (the PixelPress HAP plugin's encoder), as
+# Hap R already was: the same textures as the Adobe plugin, every chunk Snappy (pphap 1.3.4+, which
+# players that read only Snappy need), BT.709 for untagged HD sources, slightly higher quality than
+# ffmpeg's Hap encoder. ffmpeg's encoder is still used when pphap can't do the job exactly as asked.
+PPHAP_ALL_FLAVOURS = (1, 3, 4)
+
+def _extra_is_only_vf(extra: str) -> bool:
+    """True when the extra ffmpeg flags are empty or just one -vf/-filter:v FILTER (pphap takes those)."""
+    try:
+        parts = shlex.split(extra or '')
+    except ValueError:
+        return False
+    return not parts or (len(parts) == 2 and parts[0] in ('-vf', '-filter:v'))
+
+def pphap_job_ok(job, pphap: str) -> bool:
+    if pphap_version(pphap) < PPHAP_ALL_FLAVOURS:
+        return False
+    if not _extra_is_only_vf(job.extra_flags):
+        return False                        # other ffmpeg options: only ffmpeg can apply them
+    src_audio = ((job.input_info or {}).get('audio') or '').lower()
+    if job.audio_codec == 'copy' and src_audio not in ('', 'pcm_s16le', 'pcm_s16be'):
+        return False                        # passthrough: pphap writes 16-bit PCM only, so other audio stays with ffmpeg
+    return True
+
 def _job_filters(job) -> str:
     """The job's video options as one ffmpeg filter string (for pphap / Hap R): same filters as
     build_vf_chain, plus fps= for a frame-rate change (ffmpeg's -r, which pphap doesn't resample).
@@ -653,8 +776,22 @@ def _job_filters(job) -> str:
 
 def build_ffmpeg_args(inp: str, out: str, flag: str, audio: Optional[str],
                       resolution: str, fps: str, premultiply: bool,
-                      lut_path: str, tc_burnin: bool, extra_flags: str, chunks: int = 0) -> list:
+                      lut_path: str, tc_burnin: bool, extra_flags: str, chunks: int = 0,
+                      noise: float = 0.0) -> list:
     vf_args = build_vf_chain(resolution, fps, premultiply, lut_path, tc_burnin, extra_flags)
+    nf = ffmpeg_noise_filter(noise)
+    if nf:                                  # last, after scaling / LUT / burn-in, before the 4x4 pad
+        if '-vf' in vf_args:
+            k = vf_args.index('-vf') + 1
+            parts = vf_args[k].split(',')
+            pad = 'pad=ceil(iw/4)*4:ceil(ih/4)*4'
+            if pad in parts:
+                parts.insert(parts.index(pad), nf)
+            else:
+                parts.append(nf)
+            vf_args[k] = ','.join(parts)
+        else:
+            vf_args = vf_args + ['-vf', nf]
     args = seq_input_args(inp) + ['-i', inp] + vf_args + ['-vcodec', 'hap', '-format', flag]
     if chunks > 0:
         args += ['-chunks', str(chunks)]
@@ -744,8 +881,10 @@ class EncodeJob:
         self.extra_flags  = extra_flags
         self.rename_source = rename_source
         self.chunks       = chunks          # 0 = encoder default (8)
+        self.noise        = 0.0             # 1.5.25: anti-banding noise, percent (0 = off)
         self.settings: dict = {}            # 1.5.24: this video's own panel settings (PER_JOB_KEYS)
         self.customized   = False           # edited on its own (selected in the queue)
+        self.custom_keys  = set()           # 1.5.27: settings edited on this video alone
         self.state        = ST_QUEUED
         self.progress     = 0.0
         self.status_text  = 'Queued'
@@ -819,6 +958,16 @@ class JobRow(ctk.CTkFrame):
                 border_width=1, border_color=BORDER,
                 command=lambda j=job, cb=on_save_as: cb(j))
             self._save_as_btn.grid(row=1, column=1, sticky='e', padx=(4, 0))
+        # 1.6.0: Edit / Done on each video, so its settings don't need the button at the top
+        self._edit_btn = None
+        if on_select:
+            self._edit_btn = ctk.CTkButton(
+                info, text='Edit', width=72, height=22,
+                fg_color='transparent', hover_color=SURFACE,
+                text_color=TEXT2, font=('', 10),
+                border_width=1, border_color=BORDER,
+                command=self._edit_clicked)
+            self._edit_btn.grid(row=2, column=1, sticky='e', padx=(4, 0), pady=(2, 0))
         self.refresh_output()
 
         self._status_lbl = ctk.CTkLabel(
@@ -846,8 +995,17 @@ class JobRow(ctk.CTkFrame):
         if self._on_select:
             self._on_select(self.job, event)
 
+    def _edit_clicked(self):
+        # selected -> Done (deselect); otherwise edit only this video
+        if self._on_select:
+            self._on_select(self.job, 'edit-button')
+
     def set_selected(self, on: bool):
         self.configure(border_width=2 if on else 1, border_color=ACCENT if on else BORDER)
+        if getattr(self, '_edit_btn', None) is not None:
+            self._edit_btn.configure(text='Done' if on else 'Edit',
+                                     fg_color=ACCENT if on else 'transparent',
+                                     text_color='#ffffff' if on else TEXT2)
 
     def refresh_summary(self):
         if self._summary_fn and hasattr(self, '_summary_lbl'):
@@ -889,11 +1047,12 @@ class JobRow(ctk.CTkFrame):
             tc, nc = TEXT2, TEXT2
 
         self._dot.configure(text_color=nc)
-        if self._save_as_btn is not None:
-            if s == ST_QUEUED:
-                self._save_as_btn.grid()
-            else:
-                self._save_as_btn.grid_remove()
+        for b in (self._save_as_btn, getattr(self, '_edit_btn', None)):
+            if b is not None:
+                if s == ST_QUEUED:
+                    b.grid()
+                else:
+                    b.grid_remove()
         txt = job.get('status_text', '') if isinstance(job, dict) else job.status_text
         self._status_lbl.configure(text=txt or s, text_color=tc)
         self._bar.set(job.progress)
@@ -1176,11 +1335,16 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._watch_seen: set         = set()
         self._selected: List[EncodeJob] = []    # 1.5.24: videos whose settings the panel edits
 
-        self._presets       = load_presets()
+        self._presets        = load_presets()
         self._saved_settings = load_settings()
 
-        self._appearance_mode = tk.StringVar(value='dark')
-        ctk.set_appearance_mode('dark')
+        _scheme = self._saved_settings.get('color_scheme', 'Dark')
+        if _scheme not in COLOR_SCHEMES:
+            _scheme = 'Dark'
+        _load_color_scheme(_scheme)
+        self.configure(fg_color=BG)
+        self._scheme_var     = tk.StringVar(value=_scheme)
+        self._current_scheme = _scheme
 
         self.after(50, self._build_and_show)
 
@@ -1369,11 +1533,17 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                                           text_color=TEXT2, fg_color=SURFACE2,
                                           corner_radius=4)
         self._ffmpeg_badge.grid(row=1, column=0, sticky='w')
-        ctk.CTkButton(hdr, text='☀', width=28, height=28,
-                      fg_color='transparent', hover_color=SURFACE,
-                      text_color=TEXT2, font=('', 14),
-                      command=self._toggle_appearance
-                      ).grid(row=0, column=1, padx=(0, 8))
+        ctk.CTkOptionMenu(
+            hdr,
+            values=list(COLOR_SCHEMES.keys()),
+            variable=self._scheme_var,
+            fg_color=SURFACE, button_color=SURFACE2,
+            button_hover_color=BORDER,
+            dropdown_fg_color=SURFACE,
+            text_color=TEXT2, font=('', 11),
+            width=110, height=28,
+            command=self._on_scheme_change,
+        ).grid(row=0, column=1, padx=(0, 12))
         row += 1
 
         # Add files button
@@ -1412,10 +1582,10 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                                        border_width=1, border_color=BORDER)
         self._sel_frame.grid(row=row, column=0, sticky='ew', padx=16, pady=(8, 0))
         self._sel_frame.grid_columnconfigure(0, weight=1)
-        self._sel_label = ctk.CTkLabel(self._sel_frame, text='Settings for newly added videos',
+        self._sel_label = ctk.CTkLabel(self._sel_frame, text='Settings for videos you add next',
                                        font=('', 11, 'bold'), text_color=TEXT2, anchor='w')
         self._sel_label.grid(row=0, column=0, sticky='w', padx=10, pady=(6, 0))
-        ctk.CTkLabel(self._sel_frame, text='Click videos in the queue to give them their own settings',
+        ctk.CTkLabel(self._sel_frame, text='To change a queued video, click its Edit button',
                      font=('', 10), text_color=TEXT2, anchor='w'
                      ).grid(row=1, column=0, sticky='w', padx=10, pady=(0, 6))
         self._sel_btn = ctk.CTkButton(self._sel_frame, text='Apply to all queued', height=26, width=120,
@@ -1647,18 +1817,29 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                           text_color=TEXT, font=('', 11)
                           ).grid(row=2, column=1, sticky='ew', padx=(0, 8), pady=6)
 
-        ctk.CTkLabel(f, text='Extra ffmpeg flags', font=('', 11), text_color=TEXT2,
+        # 1.5.26: anti-banding noise (same grain as After Effects' Noise effect), 0-5 %, off by default (1.9.1)
+        ctk.CTkLabel(f, text='Anti-banding noise', font=('', 11), text_color=TEXT2,
                      anchor='w').grid(row=3, column=0, padx=(8, 4), pady=6, sticky='w')
+        self._noise_var = tk.StringVar(value=NOISE_DEFAULT)
+        ctk.CTkOptionMenu(f, values=NOISE_OPTS, variable=self._noise_var,
+                          fg_color=SURFACE2, button_color=BORDER,
+                          button_hover_color=BORDER,
+                          dropdown_fg_color=SURFACE,
+                          text_color=TEXT, font=('', 11)
+                          ).grid(row=3, column=1, sticky='ew', padx=(0, 8), pady=6)
+
+        ctk.CTkLabel(f, text='Extra ffmpeg flags', font=('', 11), text_color=TEXT2,
+                     anchor='w').grid(row=4, column=0, padx=(8, 4), pady=6, sticky='w')
         self._extra_var = tk.StringVar()
         ctk.CTkEntry(f, textvariable=self._extra_var,
                      placeholder_text='-b:v 500M',
                      height=28, font=('', 11),
                      fg_color=SURFACE2, border_color=BORDER,
                      text_color=TEXT
-                     ).grid(row=3, column=1, sticky='ew', padx=(0, 8), pady=6)
+                     ).grid(row=4, column=1, sticky='ew', padx=(0, 8), pady=6)
 
         opts_row = ctk.CTkFrame(f, fg_color='transparent')
-        opts_row.grid(row=4, column=0, columnspan=2, sticky='ew', padx=8, pady=(0, 8))
+        opts_row.grid(row=5, column=0, columnspan=2, sticky='ew', padx=8, pady=(0, 8))
         self._report_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(opts_row, text='Save .json report',
                         variable=self._report_var,
@@ -1810,8 +1991,10 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             'verify':      self._verify_var.get(),
             'threads':     self._threads_var.get(),
             'chunks':      self._chunks_var.get(),
+            'noise':       self._noise_var.get(),
             'out_dir':     self._out_dir_entry.get(),
             'watch_dir':   self._watch_entry.get(),
+            'color_scheme': self._scheme_var.get(),
             'settings_version': 2,
         }
 
@@ -1854,6 +2037,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             self._threads_var.set(s['threads'])
         if 'chunks' in s and s['chunks'] in CHUNK_OPTS:
             self._chunks_var.set(s['chunks'])
+        if 'noise' in s:
+            self._noise_var.set(noise_label(noise_from_text(s.get('noise'))))
         if 'out_dir' in s:
             d = s['out_dir'].strip()
             if d and (not Path(d).is_dir() or Path(d) == Path('/')):
@@ -1873,7 +2058,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._panel_last = dict(self._defaults)
         for v in (self._variant_var, self._audio_var, self._fps_var, self._res_var,
                   self._custom_res_var, self._premul_var, self._tc_var, self._lut_var,
-                  self._extra_var, self._chunks_var, self._prefix_var, self._suffix_var):
+                  self._extra_var, self._chunks_var, self._noise_var,
+                  self._prefix_var, self._suffix_var):
             v.trace_add('write', lambda *_: self._schedule_panel_change())
         self._update_selection_banner()
 
@@ -2113,12 +2299,48 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         job.prefix      = s.get('prefix') or ''
         job.suffix      = s.get('suffix') or ''
         job.chunks      = chunks_from_label(s.get('chunks'))
+        job.noise       = noise_from_text(s.get('noise'))
         if not job.custom_output:
             job.output_path = make_output_path(job.input_path, job.out_dir,
                                                job.prefix, job.suffix, job.variant_name)
+            job.base_output = job.output_path
+            self._number_outputs(job)
         if job.row_widget:
             job.row_widget.refresh_output()
             job.row_widget.refresh_summary()
+
+    def _number_outputs(self, extra: Optional[EncodeJob] = None):
+        """1.5.27/1.6.1: the same video queued more than once -> clip_HapR.mov, clip_HapR_2.mov, ...
+        Numbered again in queue order whenever a video's name changes or one is removed, so a _2
+        doesn't stay behind once the clash is gone."""
+        jobs = [j for j in getattr(self, '_jobs', []) if j is not extra]
+        if extra is not None:
+            jobs.append(extra)                  # the video being changed goes last: it never takes
+                                                # a name away from another queued video
+        taken = {os.path.normcase(j.output_path) for j in jobs
+                 if j.output_path and (j.state == ST_ENCODING or
+                                       (j.state == ST_QUEUED and j.custom_output))}
+        for j in jobs:
+            if j.state != ST_QUEUED or j.custom_output or not getattr(j, 'base_output', ''):
+                continue
+            base, ext = os.path.splitext(j.base_output)
+            cur = j.output_path or ''
+            keep = re.fullmatch(re.escape(base) + r'(_\d+)?' + re.escape(ext), cur, re.I)
+            if os.path.normcase(j.base_output) not in taken:
+                new = j.base_output                 # plain name free again: use it
+            elif keep and os.path.normcase(cur) not in taken:
+                new = cur                           # keep its number
+            else:
+                n = 2
+                new = f'{base}_{n}{ext}'
+                while os.path.normcase(new) in taken:
+                    n += 1
+                    new = f'{base}_{n}{ext}'
+            taken.add(os.path.normcase(new))
+            if new != j.output_path:
+                j.output_path = new
+                if j.row_widget and j is not extra:
+                    j.row_widget.refresh_output()
 
     def _job_summary(self, job: EncodeJob) -> str:
         s = job.settings or {}
@@ -2129,6 +2351,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             parts.append('no audio')
         if job.chunks:
             parts.append(f'{job.chunks} chunks')
+        if job.noise:
+            parts.append(f'noise {job.noise:g}%')
         if job.premultiply:
             parts.append('pre-mult')
         if job.tc_burnin:
@@ -2160,9 +2384,12 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                 s = dict(j.settings or self._defaults)
                 s.update(changed)
                 j.customized = True
+                j.custom_keys |= set(changed)
                 self._apply_job_settings(j, s)
         else:
             self._defaults = cur
+            # 1.6.1: with nothing selected the panel is only for videos added next (as in 1.5.24);
+            # queued videos change only through their Edit button or "Apply to all queued".
 
     def _load_panel(self, s: dict):
         self._panel_loading = True
@@ -2175,6 +2402,9 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
 
     def _select_job(self, job: EncodeJob, event=None):
         if job.state != ST_QUEUED:
+            return
+        if event == 'edit-button':          # 1.6.0: the Edit / Done button on the video
+            self._set_selection([] if job in self._selected else [job])
             return
         state = getattr(event, 'state', 0) or 0
         additive = bool(state & (0x0008 if IS_MAC else 0x0004))       # Cmd / Ctrl
@@ -2212,6 +2442,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         for j in self._jobs:
             if j.state == ST_QUEUED:
                 j.customized = False
+                j.custom_keys = set()
                 self._apply_job_settings(j, s)
 
     def _update_selection_banner(self):
@@ -2219,7 +2450,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             return
         n = len(self._selected)
         if n == 0:
-            self._sel_label.configure(text='Settings for newly added videos', text_color=TEXT2)
+            self._sel_label.configure(text='Settings for videos you add next', text_color=TEXT2)
             self._sel_btn.configure(text='Apply to all queued', command=self._apply_panel_to_all)
             self._sel_frame.configure(border_color=BORDER)
         else:
@@ -2294,18 +2525,90 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             state='normal' if can else 'disabled',
             text='Encode Queue')
 
-    def _toggle_appearance(self):
-        mode = 'light' if ctk.get_appearance_mode() == 'Dark' else 'dark'
-        ctk.set_appearance_mode(mode)
-        self._appearance_mode.set(mode)
+    def _on_scheme_change(self, name: str):
+        if self._running:
+            self._scheme_var.set(self._current_scheme)
+            messagebox.showwarning('Encoding in progress',
+                                   'Stop the queue before changing the theme.', parent=self)
+            return
+        self._current_scheme = name
+        self._rebuild_for_scheme(name)
+
+    def _rebuild_for_scheme(self, name: str):
+        """Destroy and rebuild the entire UI with a new color scheme, preserving queue and settings."""
+        settings = self._current_settings()
+        settings['color_scheme'] = name
+        jobs     = list(self._jobs)
+        selected = list(self._selected)
+
+        _load_color_scheme(name)
+        save_settings(settings)
+
+        # Clear stale row_widget references so _rebuild_job_rows doesn't try to
+        # destroy already-destroyed widgets
+        for job in self._jobs:
+            job.row_widget = None
+
+        # Flush any pending idle callbacks (e.g. _panel_changed) while widgets still
+        # exist; ctk.configure() called below can otherwise trigger them against
+        # already-destroyed widgets.
+        self.update_idletasks()
+
+        # Unbind before destroying to avoid stale references
+        for key in SHORTCUTS:
+            try:
+                self.unbind(key)
+            except tk.TclError:
+                pass
+        try:
+            self.unbind_all('<MouseWheel>')
+        except tk.TclError:
+            pass
+        try:
+            self.unbind_all('<TouchpadScroll>')
+        except tk.TclError:
+            pass
+
+        for w in list(self.winfo_children()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+        self.configure(fg_color=BG)
+        self._scheme_var.set(name)
+        self._jobs     = jobs
+        self._selected = selected
+
+        self._build_ui()
+        # _restore_settings re-applies values AND re-adds trace_add callbacks to
+        # the fresh StringVars created by _build_left(); skipping it and calling
+        # _apply_settings directly would leave the new vars without traces, so
+        # changes to the settings panel after a theme switch would be silently ignored.
+        self._saved_settings = settings
+        self._restore_settings()
+        self._check_ffmpeg()
+        self.update_idletasks()
+        self._bind_shortcuts()
+        self._setup_drag_drop()
+        self._build_menu()
+
+        # Restore watch button label if the watch was running during the switch
+        if self._watch_active:
+            self._watch_btn.configure(text='⏹  Stop Watching')
+
+        self._rebuild_job_rows()
+        for job in self._jobs:
+            if job.row_widget:
+                job.row_widget.update_state()
+        self._refresh_queue_ui()
+        self._update_selection_banner()
 
     # ── Job management ────────────────────────────────────────────────────────
 
     def _add_job(self, input_path: str):
-        existing = [j.input_path for j in self._jobs
-                    if j.state in (ST_QUEUED, ST_ENCODING)]
-        if input_path in existing:
-            return
+        # 1.5.27: the same video can be queued more than once (e.g. with different settings); each
+        # copy gets its own output name (_2, _3, ...). The watch folder has its own seen-list.
 
         defaults = dict(self._defaults)
         variant_name = defaults.get('variant') or self._variant_var.get()
@@ -2362,6 +2665,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if job.state == ST_ENCODING:
             return
         self._jobs = [j for j in self._jobs if j is not job]
+        self._number_outputs()
         if job in self._selected:
             self._set_selection([j for j in self._selected if j is not job])
         self._rebuild_job_rows()
@@ -2461,7 +2765,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
 
     # ── Encode queue ──────────────────────────────────────────────────────────
 
-    def _start_queue(self):
+    def _start_queue(self, ask_overwrite: bool = True):
         if self._running:
             return
         queued = [j for j in self._jobs if j.state == ST_QUEUED]
@@ -2470,6 +2774,25 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._clear_selection()
         for j in queued:                    # 1.5.24: each video encodes with its own settings
             self._apply_job_settings(j, j.settings or self._defaults)
+        # 1.9.3: ask before replacing files that are already there (the watch folder doesn't ask:
+        # it runs unattended and keeps replacing, as before)
+        existing = [j for j in queued if j.output_path and Path(j.output_path).exists()]
+        if existing and ask_overwrite:
+            names = '\n'.join(Path(j.output_path).name for j in existing[:6])
+            if len(existing) > 6:
+                names += f'\n... and {len(existing) - 6} more'
+            ans = messagebox.askyesnocancel(
+                'Files already exist',
+                f'{len(existing)} output file{"s" if len(existing) != 1 else ""} already '
+                f'exist{"s" if len(existing) == 1 else ""}:\n\n{names}\n\n'
+                'Yes: replace them\nNo: skip those videos (they stay in the queue)\n'
+                'Cancel: don\'t start', parent=self)
+            if ans is None:
+                return
+            if ans is False:
+                queued = [j for j in queued if j not in existing]
+                if not queued:
+                    return
         self._running = True
         self._encode_btn.configure(state='disabled')
         self._cancel_btn.configure(state='normal')
@@ -2523,6 +2846,13 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if not out_parent.is_dir():
             job.error_detail = f'Output folder does not exist:\n{out_parent}'
             return False, 'Output folder missing'
+        if job.variant_flag != 'hapr':
+            # 1.5.26: anti-banding noise always comes from pphap (the same grain as After Effects'
+            # Noise effect, for every Hap flavour); ffmpeg's noise filter looks different.
+            # 1.9.4: Hap / Hap Alpha / Hap Q go through pphap too (pphap_job_ok), like Hap R.
+            pphap = find_pphap()
+            if pphap and ((job.noise > 0 and pphap_version(pphap) >= NOISE_PPHAP) or pphap_job_ok(job, pphap)):
+                return self._run_pphap_job(job, pphap, codec=job.variant_flag)
         if job.variant_flag == 'hapr':
             return self._run_hapr_job(job)
         else:
@@ -2532,7 +2862,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         args = build_ffmpeg_args(job.input_path, job.output_path,
                                  job.variant_flag, job.audio_codec,
                                  job.resolution, job.fps, job.premultiply,
-                                 job.lut_path, job.tc_burnin, job.extra_flags, job.chunks)
+                                 job.lut_path, job.tc_burnin, job.extra_flags, job.chunks,
+                                 job.noise)
         producer = None
         producer_err: list = []
         if (job.input_info or {}).get('codec_tag') == 'Hap7':
@@ -2629,7 +2960,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             job.error_detail = str(e)
             return False, 'Error'
 
-    def _run_pphap_job(self, job: EncodeJob, pphap: str) -> tuple:
+    def _run_pphap_job(self, job: EncodeJob, pphap: str, codec: str = 'hap_r') -> tuple:
         """Hap R through pphap — the PixelPress HAP plugin's encoder, identical output."""
         seq = SEQUENCES.get(job.input_path)
         producer = None
@@ -2637,8 +2968,12 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         audio = []
         if pphap_version(pphap) >= (1, 1, 7):
             audio = ['-an'] if job.audio_codec is None else ['-c:a', 'pcm_s16le']
-        tail = ['-c:v', 'hap_r', '-quality', PPHAP_HAPR_QUALITY] + audio + \
-               (['-chunks', str(job.chunks)] if job.chunks > 0 else []) + [
+        if job.noise > 0 and pphap_version(pphap) < NOISE_PPHAP:
+            job.error_detail = 'Anti-banding noise needs pphap 1.3.1 or newer (bundled with PixelPress 1.5.26).'
+            return False, 'Noise needs pphap 1.3.1'
+        tail = ['-c:v', codec, '-quality', PPHAP_HAPR_QUALITY] + audio + \
+               (['-chunks', str(job.chunks)] if job.chunks > 0 else []) + \
+               (['-noise', f'{job.noise:g}'] if job.noise > 0 else []) + [
                 '-y', '-nostats', '-progress', 'pipe:1', job.output_path]
         # 1.5.14: the job's video options (frame rate, resolution, pre-multiply, LUT, timecode burn-in,
         # extra -vf) apply to Hap R too - before, Hap R jobs silently ignored them
@@ -2916,7 +3251,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                     self.after(500, self._watch_status.configure,
                                {'text': f'Last: {Path(f).name}'})
                     if not self._running:
-                        self.after(500, self._start_queue)
+                        self.after(500, self._start_queue, False)
 
             time.sleep(0.5)
 
@@ -3100,7 +3435,7 @@ Input
   -frames:v N          stop after N frames
   -ss TIME, -to TIME   IN / OUT points in the source (seconds or [HH:]MM:SS[.ms]), frame-accurate
   -t DURATION          length from -ss instead of -to
-                       Smart Preso's form also works: -vf "-s 1920:1080 -ss 1.5 -to 4,format=rgba"
+                       Smart Preso's CLI form also works: -vf "-s 1920:1080 -ss 1.5 -to 4,format=rgba"
 
 Encoding
   -c:v CODEC           hap | hap_alpha | hap_q | hap_r (default hap_r)
@@ -3111,6 +3446,9 @@ Encoding
                        no -c:v and OUTPUT not .mov (frame.png, clip.mp4): ffmpeg's codec for that type
   -format FMT          ffmpeg style: -c:v hap -format hap_q
   -chunks N            texture chunks per frame (default: 8 for Hap R, ffmpeg's default otherwise)
+  -noise PCT           anti-banding grain like After Effects' Noise effect (colour noise), percent
+                       (1-2 typical, max 20; 0 = off). Made by pphap 1.3.1 for every Hap flavour
+                       (ffmpeg's noise filter only as a fallback, e.g. with extra ffmpeg options)
   -threads N           passed to ffmpeg
   -c:a CODEC | -an     audio: like ffmpeg, the source's audio comes along unless -an. Hap R /
                        Hap Q Alpha / Hap Alpha-Only (pphap) write it as PCM (pcm_s16le, or
@@ -3236,7 +3574,8 @@ def _ff_parse(argv: list) -> dict:
          'out_rate': '', 'out_size': '', 'frames': 0, 'chunks': 0, 'threads': 0,
          'audio': None, 'progress': '', 'period': 0.5, 'stats': True,
          'overwrite': False, 'no_overwrite': False, 'loglevel': 'error', 'extra': [],
-         'pphap_opts': [], 'ss': '', 'to': '', 't': '', 'codec_set': False, 'no_audio': False}
+         'pphap_opts': [], 'ss': '', 'to': '', 't': '', 'codec_set': False, 'no_audio': False,
+         'noise': 0.0}
     i = 0
     positional = []
 
@@ -3285,6 +3624,11 @@ def _ff_parse(argv: list) -> dict:
             o['codec_set'] = True
         elif a in ('-chunks', '-chunks:v'):
             o['chunks'] = int(need())
+        elif a == '-noise':                     # 1.5.25: anti-banding noise, percent
+            v = need()
+            o['noise'] = noise_from_text(v)
+            if o['noise'] == 0 and v.strip().rstrip('%') not in ('0', '0.0', ''):
+                raise _FFError(f'-noise needs a percentage (0-{NOISE_MAX:g}), e.g. -noise 1.5')
         elif a == '-threads':
             o['threads'] = int(need())
         elif a in ('-c:a', '-acodec', '-codec:a'):
@@ -3580,13 +3924,32 @@ class _FFRunner:
             if o['input'] != '-' and not os.path.exists(o['input'] or ''):
                 raise _FFError(f"input not found: {o['input']}")
             return self.exec_pphap(find_pphap())       # does not return
+        out_exists = bool(o['output']) and o['output'] != '-' and os.path.exists(o['output'])
+        def check_overwrite():             # 1.9.4: the same rule as the ffmpeg path, before pphap runs
+            if out_exists and o['no_overwrite']:
+                raise _FFError(f"output exists: {o['output']}")
+            if out_exists and not o['overwrite']:
+                raise _FFError(f"output exists: {o['output']} (use -y to overwrite)")
         if hapr_in and codec in FF_HAP_CODECS and not o['extra'] and (o['audio'] or 'pcm').startswith('pcm'):
+            check_overwrite()
             return self.exec_pphap(find_pphap())       # Hap R -> Hap: pphap decodes and encodes
+        if (o['noise'] > 0 and codec in FF_HAP_CODECS and not is_seq and not o['extra']
+                and (o['audio'] or 'pcm').startswith('pcm') and pphap_version() >= NOISE_PPHAP):
+            check_overwrite()
+            return self.exec_pphap(find_pphap())       # 1.5.26: noise from pphap (matches After Effects)
+        if (codec in ('hap', 'hap_alpha', 'hap_q') and not is_seq and not o['extra'] and not o['in_opts']
+                and not o['out_rate'] and o['input'] and o['input'] != '-'
+                and o['audio'] in (None, 'pcm_s16le', 'pcm_s16be') and pphap_version() >= PPHAP_ALL_FLAVOURS):
+            if not os.path.exists(o['input']):
+                raise _FFError(f"input not found: {o['input']}")
+            check_overwrite()
+            return self.exec_pphap(find_pphap())       # 1.9.4: every Hap flavour from pphap, as in the app
         if codec in FF_PPHAP_ONLY or codec == 'hap_r':
             pphap = find_pphap()
             if pphap and not is_seq:
                 if o['input'] and o['input'] != '-' and not os.path.exists(o['input']):
                     raise _FFError(f"input not found: {o['input']}")
+                check_overwrite()                      # 1.9.4: Hap R replaced files without -y
                 return self.exec_pphap(pphap)          # does not return
             if codec != 'hap_r':
                 raise _FFError(f"codec '{codec}' needs pphap (the PixelPress HAP plugin's encoder), "
@@ -3663,6 +4026,7 @@ class _FFRunner:
         cmd = ([pphap, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{w}x{h}', '-r', rate, '-i', '-',
                 '-c:v', o['codec']] + o['pphap_opts'] +
                (['-chunks', str(o['chunks'])] if o['chunks'] > 0 else []) +
+               (['-noise', f"{o['noise']:g}"] if o['noise'] > 0 else []) +
                ['-y', '-nostats', '-progress', 'pipe:1', o['output']])
         if self.o['loglevel'] in ('quiet', 'panic', 'fatal', 'error'):
             cmd[1:1] = ['-loglevel', 'quiet']
@@ -3765,7 +4129,8 @@ class _FFRunner:
             cmd += ['-threads', str(o['threads'])]
         out_ext = Path(o['output']).suffix.lower()
         if codec in FF_HAP_CODECS:                 # only reached with audio or extra ffmpeg options
-            cmd += ['-vf', 'pad=ceil(iw/4)*4:ceil(ih/4)*4', '-c:v', 'hap', '-format', codec]
+            nf = ffmpeg_noise_filter(o.get('noise', 0))
+            cmd += ['-vf', (nf + ',' if nf else '') + 'pad=ceil(iw/4)*4:ceil(ih/4)*4', '-c:v', 'hap', '-format', codec]
             if o['chunks'] > 0:
                 cmd += ['-chunks', str(o['chunks'])]
         else:
@@ -3862,6 +4227,9 @@ class _FFRunner:
             w, _, h = o['out_size'].partition('x')
             f.append(f'scale={w}:{h}')
         if pad4:
+            nf = ffmpeg_noise_filter(o.get('noise', 0))   # ffmpeg Hap encode; pphap gets -noise
+            if nf:
+                f.append(nf)
             f.append('pad=ceil(iw/4)*4:ceil(ih/4)*4')
         return ['-vf', ','.join(f)] if f else []
 

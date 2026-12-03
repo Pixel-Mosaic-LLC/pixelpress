@@ -4,7 +4,10 @@ A free, open-source standalone encoder for the Hap video family (**Hap, Hap Alph
 for **Apple Silicon Macs** and **Windows x64**, from Pixel Mosaic LLC.
 
 - Drag in files or whole folders, pick a format and encode.
-- Batch queue with per-video settings (format, frame rate and more for each clip).
+- Batch queue with per-video settings (format, frame rate and more for each clip): click a queued
+  video's **Edit** button to change just that one. The same file can be queued more than once.
+- Anti-banding grain (0-5%), the same as After Effects' Noise effect, for every Hap flavour
+  (needs `pphap` 1.3.1 or newer).
 - An ffmpeg-style command line (`pixelpress -i in.mov -c:v hap_r out.mov -progress pipe:1`) for
   scripts and other programs.
 - Hap R is encoded by `pphap`, the encoder from
