@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.9.2'
+VERSION = '1.9.3'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -2739,7 +2739,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
 
     # ── Encode queue ──────────────────────────────────────────────────────────
 
-    def _start_queue(self):
+    def _start_queue(self, ask_overwrite: bool = True):
         if self._running:
             return
         queued = [j for j in self._jobs if j.state == ST_QUEUED]
@@ -2748,6 +2748,25 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._clear_selection()
         for j in queued:                    # 1.5.24: each video encodes with its own settings
             self._apply_job_settings(j, j.settings or self._defaults)
+        # 1.9.3: ask before replacing files that are already there (the watch folder doesn't ask:
+        # it runs unattended and keeps replacing, as before)
+        existing = [j for j in queued if j.output_path and Path(j.output_path).exists()]
+        if existing and ask_overwrite:
+            names = '\n'.join(Path(j.output_path).name for j in existing[:6])
+            if len(existing) > 6:
+                names += f'\n... and {len(existing) - 6} more'
+            ans = messagebox.askyesnocancel(
+                'Files already exist',
+                f'{len(existing)} output file{"s" if len(existing) != 1 else ""} already '
+                f'exist{"s" if len(existing) == 1 else ""}:\n\n{names}\n\n'
+                'Yes: replace them\nNo: skip those videos (they stay in the queue)\n'
+                'Cancel: don\'t start', parent=self)
+            if ans is None:
+                return
+            if ans is False:
+                queued = [j for j in queued if j not in existing]
+                if not queued:
+                    return
         self._running = True
         self._encode_btn.configure(state='disabled')
         self._cancel_btn.configure(state='normal')
@@ -3205,7 +3224,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                     self.after(500, self._watch_status.configure,
                                {'text': f'Last: {Path(f).name}'})
                     if not self._running:
-                        self.after(500, self._start_queue)
+                        self.after(500, self._start_queue, False)
 
             time.sleep(0.5)
 
