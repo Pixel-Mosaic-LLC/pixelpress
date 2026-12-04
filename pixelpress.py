@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.9.4'
+VERSION = '1.10.2'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -514,6 +514,33 @@ def pphap_version(pphap: Optional[str] = None) -> tuple:
             pass
         _PPHAP_VERSIONS[pphap] = v
     return _PPHAP_VERSIONS[pphap]
+
+GPU_PPHAP = (1, 4, 0)   # 1.10.0: pphap with -gpu_device / -list_gpus (CPU + GPU Hap R)
+
+def list_gpus(pphap: Optional[str] = None) -> list:
+    """The GPUs pphap can see (pphap 1.4.0+ -list_gpus): dicts with index, name, mb, kind, usable,
+    default, note. [] if none, or pphap is older / missing."""
+    pphap = pphap or find_pphap()
+    if not pphap or pphap_version(pphap) < GPU_PPHAP:
+        return []
+    try:
+        r = subprocess.run([pphap, '-list_gpus'], capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=30, env=pphap_env())
+    except Exception:
+        return []
+    gpus = []
+    for line in (r.stdout or '').splitlines():
+        f = line.rstrip('\r').split('\t')
+        if len(f) >= 6 and f[0].isdigit():
+            gpus.append({'index': int(f[0]), 'name': f[1].strip(), 'mb': int(f[2]) if f[2].isdigit() else 0,
+                         'kind': f[3], 'usable': f[4] == 'yes', 'default': f[5] == 'yes',
+                         'note': f[6] if len(f) > 6 else ''})
+    return gpus
+
+def gpu_device_arg(gpus: list, chosen: list) -> str:
+    """pphap -gpu_device value for the ticked GPUs, as '#N' indexes from this run's -list_gpus
+    (a name could also match a longer one, e.g. "RTX 4000" in "RTX 4000 Ada")."""
+    return ','.join(f"#{g['index']}" for g in gpus if g['usable'] and g['name'] in chosen)
 
 def find_hapr_decoder() -> Optional[str]:
     """pphap 1.1.7+ reads and decodes Hap R (ffmpeg can't; 1.1.6 was internal). None if not available."""
@@ -1853,6 +1880,28 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                         fg_color=ACCENT, hover_color=ACCENT_HOVER
                         ).pack(side='left')
 
+        # ── GPU (1.10.0) ── Hap R only; off by default; the strongest GPU ticked at first
+        self._slabel(row, 'GPU'); row += 1
+        f = self._card(row); row += 1
+        f.grid_columnconfigure(0, weight=1)
+        self._gpu_var = tk.BooleanVar(value=False)
+        ctk.CTkSwitch(f, text='Use GPU for Hap R (CPU + GPU together)', variable=self._gpu_var,
+                      font=('', 11), text_color=TEXT, progress_color=ACCENT,
+                      command=self._gpu_changed
+                      ).grid(row=0, column=0, sticky='w', padx=8, pady=(8, 4))
+        self._gpu_list_frame = ctk.CTkFrame(f, fg_color='transparent')
+        self._gpu_list_frame.grid(row=1, column=0, sticky='ew', padx=(28, 8), pady=0)
+        self._gpu_status = ctk.CTkLabel(f, text='Looking for GPUs…', font=('', 10), text_color=TEXT2,
+                                        anchor='w', justify='left', wraplength=320)
+        self._gpu_status.grid(row=2, column=0, sticky='w', padx=8, pady=(2, 8))
+        self._gpus = []                 # from pphap -list_gpus
+        self._gpu_checks = {}           # GPU name -> BooleanVar
+        self._gpu_saved = None          # ticked names from the settings file (None = not saved yet)
+        self._gpu_args = []             # pphap arguments for Hap R jobs (read by encode threads)
+        self._gpu_on = False            # the switch, for encode threads (they can't read tk variables)
+        self._gpu_listed = threading.Event()   # set once the GPU list is shown
+        threading.Thread(target=self._find_gpus, daemon=True).start()
+
         # ── WATCH FOLDER ──
         self._slabel(row, 'WATCH FOLDER'); row += 1
         f = self._card(row); row += 1
@@ -1959,6 +2008,71 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
 
     # ── UI Helpers ────────────────────────────────────────────────────────────
 
+    # ── GPU section ──────────────────────────────────────────────────────────
+
+    def _find_gpus(self):
+        gpus = list_gpus()
+        try:
+            self.after(0, lambda: self._show_gpus(gpus))
+        except Exception:
+            self._gpu_listed.set()
+
+    def _show_gpus(self, gpus: list):
+        self._gpus = gpus
+        for w in self._gpu_list_frame.winfo_children():
+            w.destroy()
+        self._gpu_checks = {}
+        usable = [g for g in gpus if g['usable']]
+        saved = self._gpu_saved
+        if saved and not any(g['name'] in saved for g in usable):
+            saved = None                    # saved GPUs aren't in this machine: tick the strongest
+        for g in usable:
+            if g['name'] in self._gpu_checks:       # two of the same card: one tick covers both
+                continue
+            on = (g['name'] in saved) if saved else g['default']
+            var = tk.BooleanVar(value=on)
+            self._gpu_checks[g['name']] = var
+            gb = g['mb'] / 1024
+            label = f"{g['name']}  ({gb:.0f} GB)" + ('  · strongest' if g['default'] else '')
+            ctk.CTkCheckBox(self._gpu_list_frame, text=label, variable=var, command=self._gpu_changed,
+                            font=('', 11), text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                            text_color_disabled=TEXT2
+                            ).pack(anchor='w', pady=2)
+        if not find_pphap():
+            msg = 'GPU encoding needs pphap, which isn\'t bundled with this copy.'
+        elif pphap_version() < GPU_PPHAP:
+            msg = 'GPU encoding needs pphap 1.4.0 or newer.'
+        elif not usable:
+            msg = 'No GPU found that can encode Hap R. Encoding uses the CPU.'
+        else:
+            msg = ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
+                   'Other Hap flavours always use the CPU.')
+        self._gpu_status.configure(text=msg)
+        self._gpu_changed()
+        self._gpu_listed.set()
+
+    def _gpu_changed_quiet(self):
+        state = 'normal' if self._gpu_var.get() else 'disabled'   # the list only matters with the switch on
+        for w in self._gpu_list_frame.winfo_children():
+            try:
+                w.configure(state=state)
+            except Exception:
+                pass
+        dev = gpu_device_arg(self._gpus, self._gpu_ticked())
+        self._gpu_on = bool(self._gpu_var.get())
+        self._gpu_args = ['-gpu', 'on', '-gpu_device', dev] if (self._gpu_on and dev) else []
+
+    def _gpu_ticked(self) -> list:
+        return [n for n, v in self._gpu_checks.items() if v.get()]
+
+    def _gpu_changed(self):
+        ticked = self._gpu_ticked()
+        self._gpu_changed_quiet()
+        if self._gpus:                       # (before the list arrives, keep the saved choice)
+            self._gpu_saved = ticked
+        if hasattr(self, '_defaults'):
+            self._save_current_settings()
+
     def _card(self, row: int) -> ctk.CTkFrame:
         f = ctk.CTkFrame(self._left, fg_color=SURFACE, corner_radius=10,
                          border_width=1, border_color=BORDER)
@@ -1992,6 +2106,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             'threads':     self._threads_var.get(),
             'chunks':      self._chunks_var.get(),
             'noise':       self._noise_var.get(),
+            'gpu':         self._gpu_var.get(),
+            'gpu_devices': self._gpu_saved if self._gpu_saved is not None else [],
             'out_dir':     self._out_dir_entry.get(),
             'watch_dir':   self._watch_entry.get(),
             'color_scheme': self._scheme_var.get(),
@@ -2039,6 +2155,14 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             self._chunks_var.set(s['chunks'])
         if 'noise' in s:
             self._noise_var.set(noise_label(noise_from_text(s.get('noise'))))
+        if 'gpu' in s:
+            self._gpu_var.set(bool(s['gpu']))
+        if isinstance(s.get('gpu_devices'), list) and s['gpu_devices']:
+            self._gpu_saved = [str(x) for x in s['gpu_devices']]
+            for n, v in self._gpu_checks.items():
+                v.set(n in self._gpu_saved)
+        if hasattr(self, '_gpu_args'):
+            self._gpu_changed_quiet()
         if 'out_dir' in s:
             d = s['out_dir'].strip()
             if d and (not Path(d).is_dir() or Path(d) == Path('/')):
@@ -2971,7 +3095,10 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if job.noise > 0 and pphap_version(pphap) < NOISE_PPHAP:
             job.error_detail = 'Anti-banding noise needs pphap 1.3.1 or newer (bundled with PixelPress 1.5.26).'
             return False, 'Noise needs pphap 1.3.1'
-        tail = ['-c:v', codec, '-quality', PPHAP_HAPR_QUALITY] + audio + \
+        if codec == 'hap_r' and self._gpu_on and not self._gpu_listed.is_set():
+            self._gpu_listed.wait(30)   # an encode started right after launch: let the GPU list arrive
+        gpu = list(self._gpu_args) if codec == 'hap_r' and pphap_version(pphap) >= GPU_PPHAP else []
+        tail = ['-c:v', codec, '-quality', PPHAP_HAPR_QUALITY] + audio + gpu + \
                (['-chunks', str(job.chunks)] if job.chunks > 0 else []) + \
                (['-noise', f'{job.noise:g}'] if job.noise > 0 else []) + [
                 '-y', '-nostats', '-progress', 'pipe:1', job.output_path]
@@ -3455,6 +3582,9 @@ Encoding
                        -c:a pcm_s32le); hap / hap_alpha / hap_q use -c:a CODEC (default: none)
   -quality fast|normal|high, -alpha, -engine, -colorconv, -colorspace, -color_range,
   -legacy, -psnr       pphap options: used for hap_r / hap_q_alpha / hap_alpha_only
+  -gpu off|auto|on     Hap R at -quality fast: CPU and GPU together (pphap 1.4.0+; default off)
+  -gpu_device LIST     which GPU(s): parts of names, #N or all (default: the strongest GPU);
+                       PixelPress -list_gpus shows them
 
 Decoded frames
   -f rawvideo [-pix_fmt rgba|bgra|argb|rgb24] -      raw frames on stdout (after -i; no header,
@@ -3595,6 +3725,8 @@ def _ff_parse(argv: list) -> dict:
             o['version'] = True
         elif a in ('-L', '-licenses', '--licenses'):
             o['licenses'] = True
+        elif a == '-list_gpus':
+            o['list_gpus'] = True
         elif a == '-i':
             o['input'] = need()
         elif a in ('-f', '-pix_fmt') and before_input:
@@ -3637,7 +3769,7 @@ def _ff_parse(argv: list) -> dict:
             o['audio'] = None
             o['no_audio'] = True
         elif a in ('-quality', '-q:v', '-alpha', '-engine', '-colorconv',
-                   '-colorspace', '-color_matrix', '-color_range'):
+                   '-colorspace', '-color_matrix', '-color_range', '-gpu', '-gpu_device'):
             o['pphap_opts'] += [a, need()]      # used when pphap does the encode
         elif a in ('-legacy', '-psnr'):
             o['pphap_opts'].append(a)
@@ -4402,6 +4534,17 @@ def ff_cli(argv: list) -> int:
     if o.get('version'):
         sys.stdout.write(f'pixelpress {VERSION}\n'); sys.stdout.flush()
         return FF_EXIT_OK
+    if o.get('list_gpus'):          # 1.10.0: pphap's list (tab-separated, see pphap -h)
+        pphap = find_pphap()
+        if not pphap or pphap_version(pphap) < GPU_PPHAP:
+            sys.stderr.write('PixelPress: -list_gpus needs pphap 1.4.0 or newer\n'); return FF_EXIT_ERR
+        try:
+            r = subprocess.run([pphap, '-list_gpus'], capture_output=True, text=True, encoding='utf-8',
+                               errors='replace', timeout=60, env=pphap_env())
+        except Exception as e:
+            sys.stderr.write(f'PixelPress: -list_gpus failed: {e}\n'); return FF_EXIT_ERR
+        sys.stdout.write(r.stdout or ''); sys.stderr.write(r.stderr or ''); sys.stdout.flush()
+        return FF_EXIT_OK
     if o.get('licenses'):
         path = find_licenses_file()
         if not path:
@@ -4429,7 +4572,7 @@ def ff_cli(argv: list) -> int:
 def _is_ff_cli(argv: list) -> bool:
     args = [a for a in argv if not a.startswith('-psn_')]   # Finder launch arg
     return any(a in ('-i', '-h', '-help', '--help', '-version', '--version',
-                     '-L', '-licenses', '--licenses') for a in args)
+                     '-L', '-licenses', '--licenses', '-list_gpus') for a in args)
 
 
 # ─── Entry point ──────────────────────────────────────────────────────────────
