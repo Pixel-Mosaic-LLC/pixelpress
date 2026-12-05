@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.10.2'
+VERSION = '1.11.0'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -516,6 +516,14 @@ def pphap_version(pphap: Optional[str] = None) -> tuple:
     return _PPHAP_VERSIONS[pphap]
 
 GPU_PPHAP = (1, 4, 0)   # 1.10.0: pphap with -gpu_device / -list_gpus (CPU + GPU Hap R)
+GPU_HAPQ_PPHAP = (1, 5, 0)   # 1.11.0: pphap that also puts Hap Q on the GPU
+
+def gpu_codecs(pphap: Optional[str] = None) -> tuple:
+    """The Hap flavours the bundled pphap can encode on the GPU."""
+    v = pphap_version(pphap)
+    if v >= GPU_HAPQ_PPHAP:
+        return ('hap_r', 'hap_q', 'hap_q_alpha')
+    return ('hap_r',) if v >= GPU_PPHAP else ()
 
 def list_gpus(pphap: Optional[str] = None) -> list:
     """The GPUs pphap can see (pphap 1.4.0+ -list_gpus): dicts with index, name, mb, kind, usable,
@@ -1885,7 +1893,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         f = self._card(row); row += 1
         f.grid_columnconfigure(0, weight=1)
         self._gpu_var = tk.BooleanVar(value=False)
-        ctk.CTkSwitch(f, text='Use GPU for Hap R (CPU + GPU together)', variable=self._gpu_var,
+        ctk.CTkSwitch(f, text='Use GPU for Hap R and Hap Q (CPU + GPU together)', variable=self._gpu_var,
                       font=('', 11), text_color=TEXT, progress_color=ACCENT,
                       command=self._gpu_changed
                       ).grid(row=0, column=0, sticky='w', padx=8, pady=(8, 4))
@@ -2045,7 +2053,9 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         elif not usable:
             msg = 'No GPU found that can encode Hap R. Encoding uses the CPU.'
         else:
-            msg = ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
+            msg = ('Hap R and Hap Q frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
+                   'Hap and Hap Alpha always use the CPU.') if 'hap_q' in gpu_codecs() else \
+                  ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
                    'Other Hap flavours always use the CPU.')
         self._gpu_status.configure(text=msg)
         self._gpu_changed()
@@ -3095,9 +3105,10 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if job.noise > 0 and pphap_version(pphap) < NOISE_PPHAP:
             job.error_detail = 'Anti-banding noise needs pphap 1.3.1 or newer (bundled with PixelPress 1.5.26).'
             return False, 'Noise needs pphap 1.3.1'
-        if codec == 'hap_r' and self._gpu_on and not self._gpu_listed.is_set():
+        gpu_ok = codec in gpu_codecs(pphap)
+        if gpu_ok and self._gpu_on and not self._gpu_listed.is_set():
             self._gpu_listed.wait(30)   # an encode started right after launch: let the GPU list arrive
-        gpu = list(self._gpu_args) if codec == 'hap_r' and pphap_version(pphap) >= GPU_PPHAP else []
+        gpu = list(self._gpu_args) if gpu_ok else []
         tail = ['-c:v', codec, '-quality', PPHAP_HAPR_QUALITY] + audio + gpu + \
                (['-chunks', str(job.chunks)] if job.chunks > 0 else []) + \
                (['-noise', f'{job.noise:g}'] if job.noise > 0 else []) + [
@@ -3582,7 +3593,7 @@ Encoding
                        -c:a pcm_s32le); hap / hap_alpha / hap_q use -c:a CODEC (default: none)
   -quality fast|normal|high, -alpha, -engine, -colorconv, -colorspace, -color_range,
   -legacy, -psnr       pphap options: used for hap_r / hap_q_alpha / hap_alpha_only
-  -gpu off|auto|on     Hap R at -quality fast: CPU and GPU together (pphap 1.4.0+; default off)
+  -gpu off|auto|on     Hap R (Fast) and Hap Q: CPU and GPU together (Hap Q needs pphap 1.5.0+; default off)
   -gpu_device LIST     which GPU(s): parts of names, #N or all (default: the strongest GPU);
                        PixelPress -list_gpus shows them
 
