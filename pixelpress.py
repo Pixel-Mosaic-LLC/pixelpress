@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.11.0'
+VERSION = '1.11.1'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -1893,10 +1893,10 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         f = self._card(row); row += 1
         f.grid_columnconfigure(0, weight=1)
         self._gpu_var = tk.BooleanVar(value=False)
-        ctk.CTkSwitch(f, text='Use GPU for Hap R and Hap Q (CPU + GPU together)', variable=self._gpu_var,
-                      font=('', 11), text_color=TEXT, progress_color=ACCENT,
-                      command=self._gpu_changed
-                      ).grid(row=0, column=0, sticky='w', padx=8, pady=(8, 4))
+        self._gpu_switch = ctk.CTkSwitch(f, text='Use GPU for Hap R and Hap Q (CPU + GPU together)', variable=self._gpu_var,
+                      font=('', 11), text_color=TEXT, progress_color=ACCENT, text_color_disabled=TEXT2,
+                      command=self._gpu_changed, state='disabled')   # enabled once a usable GPU is found
+        self._gpu_switch.grid(row=0, column=0, sticky='w', padx=8, pady=(8, 4))
         self._gpu_list_frame = ctk.CTkFrame(f, fg_color='transparent')
         self._gpu_list_frame.grid(row=1, column=0, sticky='ew', padx=(28, 8), pady=0)
         self._gpu_status = ctk.CTkLabel(f, text='Looking for GPUs…', font=('', 10), text_color=TEXT2,
@@ -2051,13 +2051,19 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         elif pphap_version() < GPU_PPHAP:
             msg = 'GPU encoding needs pphap 1.4.0 or newer.'
         elif not usable:
-            msg = 'No GPU found that can encode Hap R. Encoding uses the CPU.'
+            msg = 'No GPU found that can encode Hap R or Hap Q. Encoding uses the CPU.'
         else:
             msg = ('Hap R and Hap Q frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
                    'Hap and Hap Alpha always use the CPU.') if 'hap_q' in gpu_codecs() else \
                   ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
                    'Other Hap flavours always use the CPU.')
         self._gpu_status.configure(text=msg)
+        # 1.11.1: the switch only works when there's a GPU (and a pphap) that can use it
+        if usable and find_pphap() and pphap_version() >= GPU_PPHAP:
+            self._gpu_switch.configure(state='normal')
+        else:
+            self._gpu_var.set(False)
+            self._gpu_switch.configure(state='disabled')
         self._gpu_changed()
         self._gpu_listed.set()
 
@@ -2524,6 +2530,7 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             self._defaults = cur
             # 1.6.1: with nothing selected the panel is only for videos added next (as in 1.5.24);
             # queued videos change only through their Edit button or "Apply to all queued".
+            self._save_current_settings()   # 1.11.1: saved at once (macOS Cmd-Q skipped the save on close)
 
     def _load_panel(self, s: dict):
         self._panel_loading = True
@@ -4602,4 +4609,9 @@ if __name__ == '__main__':
         ctk.set_default_color_theme('blue')
         app = PixelPressApp()
         app.protocol('WM_DELETE_WINDOW', app.on_closing)
+    if IS_MAC:   # 1.11.1: Cmd-Q / the app menu's Quit go through on_closing too (settings saved)
+        try:
+            app.createcommand('tk::mac::Quit', app.on_closing)
+        except Exception:
+            pass
         app.mainloop()
