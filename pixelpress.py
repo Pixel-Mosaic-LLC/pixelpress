@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.11.2'
+VERSION = '1.12.0'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'

@@ -881,6 +881,11 @@ file inside PixelPress.app (Contents/Frameworks/pphap-licenses.txt) and in the
 PixelPress HAP plugin installers. It contains FFmpeg 4.4.8 and the Real-Time
 YCoCg-DXT compression code under the GNU LGPL v2.1, and BSD, MIT and Apache 2.0
 components.
+Since PixelPress 1.12.0 (pphap 1.6.0) pphap comes with ppdecode (ppdecode.dll /
+libppdecode.dylib, next to pphap), with which it reads source video in its own
+process: FFmpeg 7.1.1's command-line code built as a library (LGPL v2.1 or later),
+statically linked with snappy, zlib, FreeType and HarfBuzz. Its notices are in
+pphap-licenses.txt; its source is in "PixelPressHAP-<version>-ffmpeg-source.zip".
 
 
 ================================================================================

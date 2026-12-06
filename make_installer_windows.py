@@ -136,6 +136,13 @@ def main():
     if not (TP / 'pphap-licenses.txt').is_file():
         F('3rd Party/pphap-licenses.txt missing (the plugin licence.txt)')
     say(f'OK  pphap {ppv} bundled for Hap R')
+    # 1.12.0: pphap 1.6.0+ decodes in its own process with ppdecode.dll (faster); it is copied into the
+    # app with the other DLLs. Without it pphap still works, through ffmpeg.exe.
+    if (TPW / 'ppdecode.dll').is_file():
+        say('OK  ppdecode.dll bundled (pphap decodes in-process)')
+    else:
+        say('WARNING: 3rd Party/Windows/ppdecode.dll missing - pphap will decode through ffmpeg.exe (slower).'
+            ' Copy it from C:\\Program Files\\PixelPress (plugin 1.6.0+).')
     # plugin source zips: Pixel Press Plugin/Deployment/Releases/<v>/ (2026-10-30 layout), or older places
     plugin_zips = []
     for plugin_src in (ROOT.parent / 'Pixel Press Plugin' / 'Deployment' / 'Releases' / ppv,

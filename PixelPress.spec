@@ -20,7 +20,8 @@ if WIN:
     _ctk  = collect_data_files('customtkinter')
 else:
     _bins = [(os.path.join(_root, 'Deployment', 'hapr_enc'), '.')]
-    for _b in ('ffmpeg', 'ffprobe', 'pphap'):  # portable ffmpeg (Make Installer.command) + plugin encoder
+    # portable ffmpeg (Make Installer.command) + plugin encoder + (1.12.0) its in-process decoder
+    for _b in ('ffmpeg', 'ffprobe', 'pphap', 'libppdecode.dylib'):
         if os.path.isfile(os.path.join(_tp, _b)):
             _bins.append((os.path.join(_tp, _b), '.'))
     _ctk  = collect_data_files('customtkinter')   # from whichever Python runs the build
