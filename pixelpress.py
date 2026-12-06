@@ -126,7 +126,7 @@ if IS_MAC and _GUI_AVAILABLE:
     except Exception:
         pass
 
-VERSION = '1.11.1'
+VERSION = '1.11.2'
 
 SETTINGS_FILE = Path.home() / '.pixelpress_settings.json'
 PRESETS_FILE  = Path.home() / '.pixelpress_presets.json'
@@ -4609,9 +4609,9 @@ if __name__ == '__main__':
         ctk.set_default_color_theme('blue')
         app = PixelPressApp()
         app.protocol('WM_DELETE_WINDOW', app.on_closing)
-    if IS_MAC:   # 1.11.1: Cmd-Q / the app menu's Quit go through on_closing too (settings saved)
-        try:
-            app.createcommand('tk::mac::Quit', app.on_closing)
-        except Exception:
-            pass
-        app.mainloop()
+        if IS_MAC:   # 1.11.1: Cmd-Q / the app menu's Quit go through on_closing too (settings saved)
+            try:
+                app.createcommand('tk::mac::Quit', app.on_closing)
+            except Exception:
+                pass
+        app.mainloop()   # 1.11.2: was inside the macOS-only block, so Windows never opened a window
