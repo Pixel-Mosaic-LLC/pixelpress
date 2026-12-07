@@ -2046,6 +2046,11 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             w.destroy()
         self._gpu_checks = {}
         usable = [g for g in gpus if g['usable']]
+        # 1.13.0: with a graphics card in the machine, integrated graphics are not offered - used together
+        # with the card they slow Hap R down (kit 28: RTX 3060 laptop + Intel UHD, 15 -> 2.4 fps, as every
+        # frame waits for the slow one in turn)
+        if any(g['kind'] == 'discrete' for g in usable):
+            usable = [g for g in usable if g['kind'] != 'integrated']
         saved = self._gpu_saved
         if saved and not any(g['name'] in saved for g in usable):
             saved = None                    # saved GPUs aren't in this machine: tick the strongest
