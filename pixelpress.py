@@ -1903,7 +1903,8 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._gpu_list_frame = ctk.CTkFrame(f, fg_color='transparent', height=1)   # (grows with the GPU list)
         self._gpu_list_frame.grid(row=1, column=0, sticky='ew', padx=(28, 8), pady=0)
         # 1.13.0: Hap R speed on the GPU - Fast skips the partition search for blocks a straight colour
-        # line already fits (~1.4x faster, ~0.4 dB lower on a 4K test); Best does the full search
+        # line already fits and refines once (pphap 1.7.0: ~1.5x Best's speed, the CPU encoder's quality on a
+        # 4K test); Best does the full search
         hapr_row = ctk.CTkFrame(f, fg_color='transparent')
         hapr_row.grid(row=2, column=0, sticky='w', padx=(28, 8), pady=(4, 0))
         ctk.CTkLabel(hapr_row, text='Hap R on the GPU:', font=('', 11), text_color=TEXT2).pack(side='left')
