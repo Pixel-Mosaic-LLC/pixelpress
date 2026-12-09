@@ -517,7 +517,7 @@ def pphap_version(pphap: Optional[str] = None) -> tuple:
 
 GPU_PPHAP = (1, 4, 0)   # 1.10.0: pphap with -gpu_device / -list_gpus (CPU + GPU Hap R)
 GPU_HAPQ_PPHAP = (1, 5, 0)   # 1.11.0: pphap that also puts Hap Q on the GPU
-GPU_DXT_PPHAP = (1, 7, 0)    # 1.13.0: pphap that also puts Hap / Hap Alpha on the GPU, and takes -gpu_quality
+GPU_DXT_PPHAP = (1, 7, 0)    # 1.13.0: pphap that also puts Hap / Hap Alpha on the GPU
 
 def gpu_codecs(pphap: Optional[str] = None) -> tuple:
     """The Hap flavours the bundled pphap can encode on the GPU."""
@@ -1902,22 +1902,9 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._gpu_switch.grid(row=0, column=0, sticky='w', padx=8, pady=(8, 4))
         self._gpu_list_frame = ctk.CTkFrame(f, fg_color='transparent', height=1)   # (grows with the GPU list)
         self._gpu_list_frame.grid(row=1, column=0, sticky='ew', padx=(28, 8), pady=0)
-        # 1.13.0: Hap R speed on the GPU - Fast skips the partition search for blocks a straight colour
-        # line already fits and refines once (pphap 1.7.0: ~1.5x Best's speed, the CPU encoder's quality on a
-        # 4K test); Best does the full search
-        hapr_row = ctk.CTkFrame(f, fg_color='transparent')
-        hapr_row.grid(row=2, column=0, sticky='w', padx=(28, 8), pady=(4, 0))
-        ctk.CTkLabel(hapr_row, text='Hap R on the GPU:', font=('', 11), text_color=TEXT2).pack(side='left')
-        self._gpu_hapr_var = tk.StringVar(value='Fast')
-        self._gpu_hapr = 'fast'         # the menu, for encode threads
-        self._gpu_hapr_menu = ctk.CTkOptionMenu(hapr_row, values=['Fast', 'Best'], variable=self._gpu_hapr_var,
-                                                command=lambda _v: self._gpu_hapr_changed(),
-                                                fg_color=SURFACE2, button_color=BORDER, button_hover_color=BORDER,
-                                                dropdown_fg_color=SURFACE, text_color=TEXT2, font=('', 11), width=90)
-        self._gpu_hapr_menu.pack(side='left', padx=(6, 0))
         self._gpu_status = ctk.CTkLabel(f, text='Looking for GPUs…', font=('', 10), text_color=TEXT2,
                                         anchor='w', justify='left', wraplength=320)
-        self._gpu_status.grid(row=3, column=0, sticky='w', padx=8, pady=(2, 8))
+        self._gpu_status.grid(row=2, column=0, sticky='w', padx=8, pady=(2, 8))
         self._gpus = []                 # from pphap -list_gpus
         self._gpu_checks = {}           # GPU name -> BooleanVar
         self._gpu_saved = None          # ticked names from the settings file (None = not saved yet)
@@ -2088,11 +2075,6 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         self._gpu_changed()
         self._gpu_listed.set()
 
-    def _gpu_hapr_changed(self):
-        self._gpu_hapr = 'best' if self._gpu_hapr_var.get() == 'Best' else 'fast'
-        if hasattr(self, '_defaults'):
-            self._save_current_settings()
-
     def _gpu_changed_quiet(self):
         state = 'normal' if self._gpu_var.get() else 'disabled'   # the list only matters with the switch on
         for w in self._gpu_list_frame.winfo_children():
@@ -2100,10 +2082,6 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
                 w.configure(state=state)
             except Exception:
                 pass
-        try:
-            self._gpu_hapr_menu.configure(state=state)
-        except Exception:
-            pass
         dev = gpu_device_arg(self._gpus, self._gpu_ticked())
         self._gpu_on = bool(self._gpu_var.get())
         self._gpu_args = ['-gpu', 'on', '-gpu_device', dev] if (self._gpu_on and dev) else []
@@ -2154,7 +2132,6 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             'noise':       self._noise_var.get(),
             'gpu':         self._gpu_var.get(),
             'gpu_devices': self._gpu_saved if self._gpu_saved is not None else [],
-            'gpu_hapr':    self._gpu_hapr_var.get(),
             'out_dir':     self._out_dir_entry.get(),
             'watch_dir':   self._watch_entry.get(),
             'color_scheme': self._scheme_var.get(),
@@ -2204,9 +2181,6 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
             self._noise_var.set(noise_label(noise_from_text(s.get('noise'))))
         if 'gpu' in s:
             self._gpu_var.set(bool(s['gpu']))
-        if s.get('gpu_hapr') in ('Fast', 'Best'):
-            self._gpu_hapr_var.set(s['gpu_hapr'])
-            self._gpu_hapr = s['gpu_hapr'].lower()
         if isinstance(s.get('gpu_devices'), list) and s['gpu_devices']:
             self._gpu_saved = [str(x) for x in s['gpu_devices']]
             for n, v in self._gpu_checks.items():
@@ -3150,8 +3124,6 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         if gpu_ok and self._gpu_on and not self._gpu_listed.is_set():
             self._gpu_listed.wait(30)   # an encode started right after launch: let the GPU list arrive
         gpu = list(self._gpu_args) if gpu_ok else []
-        if gpu and codec == 'hap_r' and pphap_version(pphap) >= GPU_DXT_PPHAP:
-            gpu += ['-gpu_quality', self._gpu_hapr]   # 1.13.0: Fast / Best
         tail = ['-c:v', codec, '-quality', PPHAP_HAPR_QUALITY] + audio + gpu + \
                (['-chunks', str(job.chunks)] if job.chunks > 0 else []) + \
                (['-noise', f'{job.noise:g}'] if job.noise > 0 else []) + [
@@ -3637,7 +3609,6 @@ Encoding
   -quality fast|normal|high, -alpha, -engine, -colorconv, -colorspace, -color_range,
   -legacy, -psnr       pphap options: used for hap_r / hap_q_alpha / hap_alpha_only
   -gpu off|auto|on     Hap R (Fast) and Hap Q: CPU and GPU together (Hap Q needs pphap 1.5.0+; default off)
-  -gpu_quality fast|best  Hap R on the GPU (pphap 1.7.0+): fast (default) or best
   -gpu_device LIST     which GPU(s): parts of names, #N or all (default: the strongest GPU);
                        PixelPress -list_gpus shows them
 
