@@ -2059,12 +2059,18 @@ class PixelPressApp(ctk.CTk, *_DND_BASES):
         elif pphap_version() < GPU_PPHAP:
             msg = 'GPU encoding needs pphap 1.4.0 or newer.'
         elif not usable:
-            msg = 'No GPU found that can encode Hap R or Hap Q. Encoding uses the CPU.'
+            msg = 'No GPU found that can encode Hap. Encoding uses the CPU.'
         else:
-            msg = ('Hap R and Hap Q frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
-                   'Hap and Hap Alpha always use the CPU.') if 'hap_q' in gpu_codecs() else \
-                  ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
-                   'Other Hap flavours always use the CPU.')
+            codecs = gpu_codecs()
+            if 'hap' in codecs:             # 1.13.0 (pphap 1.7.0): every Hap flavour
+                msg = ('Hap R, Hap Q, Hap and Hap Alpha are encoded on the ticked GPUs; the CPU helps '
+                       'only where that is faster. Off: CPU only.')
+            elif 'hap_q' in codecs:
+                msg = ('Hap R and Hap Q frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
+                       'Hap and Hap Alpha always use the CPU.')
+            else:
+                msg = ('Hap R frames are shared between the CPU and the ticked GPUs. Off: CPU only. '
+                       'Other Hap flavours always use the CPU.')
         self._gpu_status.configure(text=msg)
         # 1.11.1: the switch only works when there's a GPU (and a pphap) that can use it
         if usable and find_pphap() and pphap_version() >= GPU_PPHAP:
