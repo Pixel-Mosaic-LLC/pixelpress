@@ -132,6 +132,17 @@ codesign --force --sign - "$TP/pphap" 2>/dev/null || true
 [ -f "$TP/pphap-licenses.txt" ] || fail "3rd Party/pphap-licenses.txt missing (plugin license.txt)"
 PPV=$("$TP/pphap" -version 2>/dev/null | awk '{print $2}')
 echo "✓ pphap $PPV bundled for Hap R"
+# 1.12.0: pphap 1.6.0+ decodes in its own process with libppdecode.dylib (faster); it goes next to
+# pphap in the app. Without it pphap still works, through ffmpeg.
+if [ -f "$TP/libppdecode.dylib" ]; then
+  cp "$TP/libppdecode.dylib" "$TP/libppdecode.tmp" && mv -f "$TP/libppdecode.tmp" "$TP/libppdecode.dylib"
+  xattr -c "$TP/libppdecode.dylib" 2>/dev/null || true
+  codesign --force --sign - "$TP/libppdecode.dylib" 2>/dev/null || true
+  echo "✓ libppdecode.dylib bundled (pphap decodes in-process)"
+else
+  echo "⚠ 3rd Party/libppdecode.dylib missing — pphap will decode through ffmpeg (slower)."
+  echo "  Copy it from the plugin build (dist/libppdecode.dylib, or /usr/local/lib/libppdecode.dylib)."
+fi
 # plugin source zips: Pixel Press Plugin/Deployment/Releases/<v>/ (2026-10-30 layout), or the older
 # Pixel Press Plugin/Releases/<v>/Public source (ship with installers)/
 PLUGIN_SRC="../../Pixel Press Plugin/Deployment/Releases/$PPV"
