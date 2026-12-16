@@ -152,7 +152,8 @@ PUBLIC_OK=1
 if [ ! -d "$PLUGIN_SRC" ] || ! ls "$PLUGIN_SRC"/*-source.zip >/dev/null 2>&1; then
   PUBLIC_OK=0
   echo "⚠ No published source zips for pphap $PPV — this build is for internal use only."
-  echo "  For a public release, put the pphap binary from the plugin's 1.1.4+ installer in 3rd Party/."
+  echo "  For a public release, first make the plugin's $PPV source zips (scripts/make-source-release.sh in the"
+  echo "  plugin project) so they are in Pixel Press Plugin/Deployment/Releases/$PPV/."
 fi
 
 # 2. Legacy Hap R encoder (fallback only)
@@ -269,8 +270,8 @@ if [ "$PUBLIC_OK" = 1 ]; then
 else
   printf '%s\n' "INTERNAL BUILD - NOT FOR PUBLIC RELEASE" "" \
     "The bundled pphap ($PPV) has no published source package. Before releasing," \
-    "replace 3rd Party/pphap with the binary from the PixelPress HAP 1.1.4+ installer" \
-    "and rebuild; the matching PixelPressHAP source zips are then copied here." > "$OUT/NOT-FOR-PUBLIC-RELEASE.txt"
+    "make the PixelPress HAP $PPV source zips (scripts/make-source-release.sh in the plugin" \
+    "project, into Pixel Press Plugin/Deployment/Releases/$PPV/) and rebuild; they are then copied here." > "$OUT/NOT-FOR-PUBLIC-RELEASE.txt"
 fi
 
 # 5. Zipped app — one plain file, keeps the bundle's internal links intact for syncing
